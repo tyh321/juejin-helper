@@ -7,6 +7,11 @@ on:
   schedule:
     - cron: "17 1 * * *" # 北京时间 09:17（避开整点，整点是调度高峰）
   workflow_dispatch:
+    inputs:
+      force:
+        description: 忽略"今日已签到"检查，强制执行（调试用）
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,9 +42,9 @@ jobs:
           date -u "+UTC: %Y-%m-%d %H:%M:%S"
           TZ=Asia/Shanghai date "+CST: %Y-%m-%d %H:%M:%S"
 
-      - name: 今日已签到则跳过（仅 schedule 兜底时判断）
+      - name: 今日已签到则跳过（主触发与兜底互斥，一天只跑一次）
         id: today
-        if: github.event_name == 'schedule'
+        if: inputs.force != true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -50,7 +55,9 @@ jobs:
             --data-urlencode "created=>=$START" \
             --data-urlencode "status=success" \
             "https://api.github.com/repos/${{ github.repository }}/actions/workflows/auto.yml/runs" \
-            | jq '(.workflow_runs // []) | length')
+            | jq '(.workflow_runs // []) | length' 2>/dev/null)
+          # 查询失败时当作"今日未签到"，宁可多跑一次签到，也不要整天不跑
+          case "$COUNT" in ''|*[!0-9]*) COUNT=0 ;; esac
           echo "今日成功运行数: $COUNT"
           if [ "$COUNT" -gt 0 ]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
