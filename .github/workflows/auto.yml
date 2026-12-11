@@ -1,9 +1,16 @@
 name: Auto
 
 on:
+  # GitHub 的 schedule 只是"尽力而为"调度：高峰期会延迟，本仓库实测延迟 6~14 小时。
+  # 所以这里只当兜底用，准点触发交给外部定时器调 workflow_dispatch（见 workflows/cron-trigger）。
+  # 反过来，兜底跑起来时会先检查今天是否已经签到成功，已成功就直接跳过，避免重复推送。
   schedule:
-    - cron: "0 1 * * *" # 北京时间上午9
+    - cron: "17 1 * * *" # 北京时间 09:17（避开整点，整点是调度高峰）
   workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
 
 env:
   COOKIE: ${{ secrets.COOKIE }}
@@ -24,9 +31,39 @@ jobs:
   CheckIn:
     runs-on: ubuntu-latest
     steps:
+      - name: 记录触发方式与实际时间
+        run: |
+          echo "event: ${{ github.event_name }}"
+          date -u "+UTC: %Y-%m-%d %H:%M:%S"
+          TZ=Asia/Shanghai date "+CST: %Y-%m-%d %H:%M:%S"
+
+      - name: 今日已签到则跳过（仅 schedule 兜底时判断）
+        id: today
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          START="$(TZ=Asia/Shanghai date +%Y-%m-%d)T00:00:00+08:00"
+          COUNT=$(curl -sG \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            --data-urlencode "created=>=$START" \
+            --data-urlencode "status=success" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/workflows/auto.yml/runs" \
+            | jq '(.workflow_runs // []) | length')
+          echo "今日成功运行数: $COUNT"
+          if [ "$COUNT" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v3
+        if: steps.today.outputs.skip != 'true'
       - uses: actions/setup-node@v3
+        if: steps.today.outputs.skip != 'true'
       - name: Run Project
+        if: steps.today.outputs.skip != 'true'
         run: |
           cd workflows
           yarn
